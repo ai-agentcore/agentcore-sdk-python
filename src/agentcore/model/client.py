@@ -6,6 +6,7 @@ import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from importlib.util import find_spec
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
@@ -644,6 +645,11 @@ class _LiteLLMDirectBackend:
             raise ConfigError("Direct model base_url must be an absolute HTTP(S) URL")
         if api_key is not None and api_key_provider is not None:
             raise ConfigError("Direct model api_key and api_key_provider are mutually exclusive")
+        if find_spec("litellm") is None:
+            raise ImportError(
+                "Direct model support requires: "
+                "pip install 'alibabacloud-agentcore-sdk[litellm]'"
+            )
         self._model = model
         self._provider = provider
         self._base_url = base_url.rstrip("/")

@@ -1,4 +1,7 @@
-"""Connect to your own services and load a Skill shipped with the application."""
+"""Connect to your own services and load a Skill shipped with the application.
+
+Install: pip install 'alibabacloud-agentcore-sdk[litellm,mcp]'
+"""
 
 import asyncio
 import logging
