@@ -4,11 +4,12 @@ import inspect
 from collections.abc import AsyncIterator
 from typing import Any
 
-import litellm
 import pytest
 
 from agentcore.errors import ConfigError, InvocationError
 from agentcore.model import AsyncModelClient
+
+litellm = pytest.importorskip("litellm")
 
 
 @pytest.mark.asyncio
@@ -211,3 +212,48 @@ async def test_direct_model_does_not_retry_failed_calls(
 
 def test_model_client_constructor_does_not_expose_backend_injection() -> None:
     assert "_backend" not in inspect.signature(AsyncModelClient).parameters
+
+
+def test_litellm_offline_startup_and_server_logging():
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    environment = dict(os.environ)
+    environment.pop("LITELLM_LOCAL_MODEL_COST_MAP", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent("""
+            import logging
+            import socket
+            import sys
+
+            def offline(*args, **kwargs):
+                raise OSError("offline startup test")
+
+            socket.socket.connect = offline
+            socket.socket.connect_ex = offline
+            from agentcore.model import AsyncModelClient
+            from agentcore.server import AgentCoreServer
+
+            client = AsyncModelClient.direct(model="m", base_url="http://localhost/v1")
+            assert client is not None
+            assert "litellm" not in sys.modules
+
+            import litellm
+            logging.basicConfig(level=logging.INFO)
+            logging.getLogger("agentcore.server").warning("offline-startup-ok")
+            assert AgentCoreServer() is not None
+        """),
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "offline-startup-ok" in result.stderr
+    assert "--- Logging error ---" not in result.stderr

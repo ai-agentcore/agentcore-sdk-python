@@ -54,6 +54,7 @@ async def test_mcp_result_is_json_data_at_event_boundary(framework):
 
 
 async def test_langchain_parallel_model_messages_and_scoped_ends():
+    pytest.importorskip("langchain_core")
     from langchain_core.messages import AIMessage, AIMessageChunk
 
     converter = LangChain()
@@ -120,6 +121,7 @@ async def test_langchain_parallel_model_messages_and_scoped_ends():
 
 
 async def test_actual_langgraph_parallel_models_preserve_messages():
+    pytest.importorskip("langgraph")
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessageChunk
     from langchain_core.outputs import ChatGenerationChunk
@@ -198,6 +200,7 @@ async def test_langchain_alternating_text_reasoning_has_distinct_closed_segments
 
 
 async def test_langgraph_default_handled_validation_result_is_forwarded_once():
+    pytest.importorskip("langgraph")
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from langchain_core.tools import tool
     from langgraph.graph import END, START, MessagesState, StateGraph
@@ -240,6 +243,7 @@ async def test_langgraph_default_handled_validation_result_is_forwarded_once():
 
 def native_events(framework):
     if framework in {"langchain", "langgraph"}:
+        pytest.importorskip("langchain_core")
         from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
         return LangChain(), [
@@ -424,6 +428,7 @@ async def test_explicit_boundary_without_tool_and_message_id_change():
 
 
 async def test_real_langchain_agent_parallel_tools():
+    pytest.importorskip("langchain")
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessageChunk, ToolMessage
     from langchain_core.outputs import ChatGenerationChunk
@@ -694,6 +699,7 @@ async def test_real_crewai_native_tool_events():
 
 
 async def test_langchain_reasoning_snapshot_does_not_hide_non_streamed_answer():
+    pytest.importorskip("langchain_core")
     from langchain_core.messages import AIMessage, AIMessageChunk
 
     converter = LangChain()

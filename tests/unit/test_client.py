@@ -374,6 +374,7 @@ async def test_async_core_direct_clients_do_not_require_runtime_configuration(
     monkeypatch.delenv("AGENTCORE_CONFIG_PATH", raising=False)
     monkeypatch.delenv("AGENTCORE_ENV_PATH", raising=False)
 
+    pytest.importorskip("litellm")
     core = AsyncAgentCore.auto()
     try:
         model = core.direct_model(
@@ -391,6 +392,7 @@ async def test_async_core_direct_clients_do_not_require_runtime_configuration(
 
 @pytest.mark.asyncio
 async def test_async_core_defers_explicit_agent_config_validation(tmp_path: Any) -> None:
+    pytest.importorskip("litellm")
     config_path = tmp_path / "empty-agent.yaml"
     config_path.write_text("", encoding="utf-8")
     core = AsyncAgentCore.auto(config_path=config_path)
@@ -604,11 +606,15 @@ async def test_async_core_control_endpoint_precedence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("direct_kind", ["model", "mcp"])
 async def test_async_core_debug_runtime_is_lazy_and_single_flight(
+    direct_kind: str,
     monkeypatch: pytest.MonkeyPatch,
     model_descriptor: ModelDescriptor,
     mcp_descriptor: MCPDescriptor,
 ) -> None:
+    if direct_kind == "model":
+        pytest.importorskip("litellm")
     envelope = base64.b64encode(
         json.dumps(
             {
@@ -699,10 +705,10 @@ spec:
         source._http = http
         source._owns_http = False
 
-        core.direct_model(
-            model="qwen-plus",
-            base_url="https://provider.example.com/v1",
-        )
+        if direct_kind == "model":
+            core.direct_model(model="qwen-plus", base_url="https://provider.example.com/v1")
+        else:
+            core.direct_mcp(url="https://provider.example.com/mcp")
         assert exchanges == 0
 
         await asyncio.gather(

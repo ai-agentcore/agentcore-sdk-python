@@ -42,7 +42,7 @@ pip install alibabacloud-agentcore-sdk
 pip install "alibabacloud-agentcore-sdk[mcp,server,langchain]"
 ```
 
-按使用场景选择 extras：`mcp`、`server`、`credentials`、`langchain`、`langgraph`、`agentscope`、`google-adk`、`pydantic-ai`、`crewai`。
+按使用场景选择 extras：`mcp`、`server`、`credentials`、`litellm`、`langchain`、`langgraph`、`agentscope`、`google-adk`、`pydantic-ai`、`crewai`。
 
 ## 快速开始
 
@@ -103,7 +103,14 @@ HTTP Header provider 在每次发送请求时求值，Session 复用不影响 He
 
 ### 使用自定义资源
 
-连接自有模型、MCP 服务，无需在 AgentCore 注册资源：
+连接自有模型、MCP 服务，无需在 AgentCore 注册资源。使用 `direct_model()` 需安装 `litellm` extra；以下示例同时使用 MCP：
+
+```bash
+pip install "alibabacloud-agentcore-sdk[litellm,mcp]"
+```
+
+`google-adk` 和 `crewai` extras 已包含所需的 LiteLLM 依赖。
+
 
 ```python
 import asyncio

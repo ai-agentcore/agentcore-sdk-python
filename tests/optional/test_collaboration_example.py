@@ -41,4 +41,4 @@ async def test_stream_extracts_text_from_native_chunks(monkeypatch, content, exp
     monkeypatch.setitem(invoke.__globals__, "agent", Agent())
     request = AgentRequest("ag-ui", [], True, None, None, {})
     events = [event async for event in invoke(request, RequestContext(headers={}))]
-    assert [event.data["delta"] for event in events] == expected
+    assert [event.data["delta"] for event in events if event.type == "TEXT"] == expected

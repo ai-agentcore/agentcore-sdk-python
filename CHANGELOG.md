@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased — planned SDK 0.2.0
+
+- 基础安装不再包含 LiteLLM。托管模型、MCP、Skill、Memory、凭证和服务端接口的用法不变。
+- 使用 `direct_model()` / `AsyncModelClient.direct()` 的应用，升级时将安装项改为 `alibabacloud-agentcore-sdk[litellm]`（可与原有 extras 合并）。包括直连 OpenAI 协议服务的场景，调用代码无需修改。
+- `google-adk` 和 `crewai` extras 显式包含 LiteLLM，保持现有框架安装方式；LangChain、LangGraph 等其余框架不会由 SDK 额外引入 LiteLLM。
+- 基础包允许 OpenAI 2.x 和 3.x。LiteLLM 及所选框架仍可能有更窄的 OpenAI 版本要求，以最终依赖解析结果为准。
+- LiteLLM extra 保留已验证的 `1.102.4` 版本，避免把依赖拆分与后端升级混在一起。
+- 原地升级可能保留 LiteLLM 1.102.4，它要求 OpenAI `>=2.20.0,<3`。如需使用 OpenAI 3.x，请在干净环境中按需安装依赖，并运行 `pip check` 检查兼容性。尚未调整安装声明的直连应用可暂时约束 SDK `<0.2`。
+- 协作包的 SDK 兼容范围扩展至 `<0.3.0`；SDK 0.2 发布时需配套发布更新后的协作包，不能与仍限制 `<0.2.0` 的旧协作包组合安装。已有协作应用请一起升级：`pip install --upgrade "alibabacloud-agentcore-sdk[collaboration]"`；使用直连模型时合并 `litellm` extra。
+
 ## SDK 0.1.11 — 2026-11-26
 
 - 支持检索 AgentCore 原生知识库，并提供同步、异步调用与框架工具适配。
