@@ -120,17 +120,14 @@ def test_crewai_closed_owner_loop_reports_lifecycle_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_crewai_reuses_real_streamable_http_mcp_session() -> None:
+async def test_crewai_reuses_real_streamable_http_mcp_session(mcp_app) -> None:
     pytest.importorskip("mcp")
     uvicorn = pytest.importorskip("uvicorn")
-    from mcp.server.fastmcp import FastMCP
 
     from agentcore.mcp import AsyncMCPClient
 
     server_calls = []
-    mcp_server = FastMCP("crewai-test")
 
-    @mcp_server.tool()
     async def echo(value: str) -> str:
         server_calls.append(value)
         return value
@@ -138,7 +135,7 @@ async def test_crewai_reuses_real_streamable_http_mcp_session() -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(mcp_server.streamable_http_app(), log_config=None))
+        server = uvicorn.Server(uvicorn.Config(mcp_app(echo), log_config=None))
         serving = asyncio.create_task(server.serve(sockets=[listener]))
 
         async def wait_for_start() -> None:
@@ -157,7 +154,7 @@ async def test_crewai_reuses_real_streamable_http_mcp_session() -> None:
                 result = await asyncio.wait_for(
                     asyncio.to_thread(structured.invoke, {"value": value}), 5
                 )
-                assert not result.isError
+                assert not result.model_dump(by_alias=True)["isError"]
                 assert result.content[0].text == value
             assert server_calls == ["first", "second"]
         finally:

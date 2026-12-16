@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -54,6 +55,21 @@ def test_managed_headers_reject_conflicts_and_invalid_values(
             mcp_descriptor,
             headers=headers,
         )
+
+
+@pytest.mark.parametrize("name", ["Mcp-Method", "mcp-NAME", "MCP-Param-Id"])
+async def test_modern_headers_are_reserved_only_on_modern_connections(
+    agent_config_path: Path, mcp_descriptor: MCPDescriptor, name: str
+) -> None:
+    config = load_agent_config(agent_config_path)
+    async with AsyncMCPClient.platform(config, mcp_descriptor, headers={name: "custom"}) as legacy:
+        assert (await legacy._connection.resolve_headers())[name.lower()] == "custom"
+    modern = replace(mcp_descriptor, backend_mcp_protocol="modern")
+    with pytest.raises(ConfigError, match="protected"):
+        AsyncMCPClient.platform(config, modern, headers={name: "custom"})
+    async with AsyncMCPClient.platform(config, modern) as client:
+        with pytest.raises(ConfigError, match="protected"):
+            await client.call_tool("echo", {}, headers={name: "custom"})
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,8 @@ _TRANSPORT_HEADERS = {
 def merge_mcp_headers(
     base: Mapping[str, str],
     custom: Mapping[str, str] | None,
+    *,
+    modern: bool = False,
 ) -> dict[str, str]:
     result = dict(base)
     if custom is None:
@@ -39,7 +41,9 @@ def merge_mcp_headers(
         if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ConfigError("MCP header values must be strings without control characters")
         folded = name.lower()
-        if folded in protected:
+        if folded in protected or (
+            modern and (folded in {"mcp-method", "mcp-name"} or folded.startswith("mcp-param-"))
+        ):
             raise ConfigError(f"MCP header is protected: {folded}")
         if folded in seen:
             raise ConfigError(f"Duplicate MCP header: {folded}")
