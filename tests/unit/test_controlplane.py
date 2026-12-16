@@ -178,6 +178,43 @@ def test_control_plane_rejects_endpoint_with_path() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "status", "actual", "expected"),
+    [
+        ("legacy", "SUCCESS", "modern", "modern"),
+        ("modern", "SUCCESS", "legacy", "legacy"),
+        ("legacy", "FAILED", "modern", "legacy"),
+        ("modern", "SUCCESS", "auto", "modern"),
+        ("modern", None, None, "modern"),
+    ],
+)
+async def test_code_package_uses_only_verified_protocol(
+    saved: str, status: str | None, actual: str | None, expected: str
+) -> None:
+    item = SimpleNamespace(
+        name="code", mcp_server_id="mcp-code", type="CODE_PACKAGE", backend_mcp_protocol=saved
+    )
+    if status:
+        item.origin_probe = SimpleNamespace(
+            last_result=SimpleNamespace(
+                status=status, actual_configuration=SimpleNamespace(backend_mcp_protocol=actual)
+            )
+        )
+
+    class CodeClient(FakeClient):
+        async def list_mcps_async(self, workspace_id, request):  # type: ignore[no-untyped-def]
+            return SimpleNamespace(body=SimpleNamespace(items=[item]))
+
+    plane = AgentCoreControlPlane(
+        workspace_id="ws-1",
+        region_id="cn-hangzhou",
+        resource_sts=FakeSTS(),
+        _client_factory=lambda _: CodeClient(),
+    )
+    assert (await plane.resolve_mcp("code")).backend_mcp_protocol == expected
+
+
+@pytest.mark.asyncio
 async def test_control_plane_resolves_exact_model_and_mcp_names() -> None:
     sts = FakeSTS()
     client = FakeClient()

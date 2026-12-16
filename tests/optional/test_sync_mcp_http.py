@@ -19,18 +19,15 @@ from agentcore.server.invoker import AgentInvoker
 @pytest.fixture
 async def sync_mcp_endpoint(
     agent_config_path: Path,
+    mcp_app,
 ) -> AsyncIterator[tuple[str, list[tuple[str, dict[str, str]]]]]:
     pytest.importorskip("mcp")
     uvicorn = pytest.importorskip("uvicorn")
-    from mcp.server.fastmcp import FastMCP
 
-    service = FastMCP("sync-mcp", streamable_http_path="/mcp-servers/search-id", json_response=True)
-
-    @service.tool()
     def echo(value: str) -> str:
         return value
 
-    app = service.streamable_http_app()
+    app = mcp_app(echo, "/mcp-servers/search-id")
     received: list[tuple[str, dict[str, str]]] = []
 
     async def routes(scope, receive, send):  # type: ignore[no-untyped-def]

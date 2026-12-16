@@ -9,9 +9,9 @@ import logging
 import sys
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, cast
 from urllib.parse import quote, urlsplit
 
@@ -30,6 +30,7 @@ from agentcore.runtime.config import AgentConfig
 from agentcore.runtime.context import RequestContext, current_context
 
 HeadersProvider = Callable[[], Mapping[str, str] | Awaitable[Mapping[str, str]]]
+_MODERN_VERSION = "2026-07-28"
 _MCP_SESSION_TIMEOUT_SECONDS = 30.0
 _MCP_METADATA_TIMEOUT_SECONDS = 60.0
 _MCP_TOOL_TIMEOUT_SECONDS = 600.0
@@ -42,6 +43,7 @@ class MCPConnection:
     url: str
     transport: str
     headers_provider: HeadersProvider | None = None
+    modern: bool = False
 
     async def resolve_headers(self) -> dict[str, str]:
         if self.headers_provider is None:
@@ -146,7 +148,9 @@ class AsyncMCPClient:
 
     async def list_tools(self, *, headers: Mapping[str, str] | None = None) -> list[Tool]:
         if headers is not None:
-            token = _call_headers.set(merge_mcp_headers({}, headers))
+            token = _call_headers.set(
+                merge_mcp_headers({}, headers, modern=self._connection.modern)
+            )
             try:
                 return await self.list_tools()
             finally:
@@ -209,7 +213,9 @@ class AsyncMCPClient:
         self, name: str, arguments: Mapping[str, Any], *, headers: Mapping[str, str] | None = None
     ) -> Any:
         if headers is not None:
-            token = _call_headers.set(merge_mcp_headers({}, headers))
+            token = _call_headers.set(
+                merge_mcp_headers({}, headers, modern=self._connection.modern)
+            )
             try:
                 return await self.call_tool(name, arguments)
             finally:
@@ -286,9 +292,7 @@ class AsyncMCPClient:
             async def headers() -> Mapping[str, str]:
                 return {**await self._connection.resolve_headers(), "x-agentcore-accessor-wat": wat}
 
-            client = AsyncMCPClient(
-                MCPConnection(self._connection.url, self._connection.transport, headers)
-            )
+            client = AsyncMCPClient(replace(self._connection, headers_provider=headers))
             self._request_clients[context] = client
             self._scoped_clients.add(client)
             owner_loop = asyncio.get_running_loop()
@@ -380,8 +384,11 @@ class AsyncMCPClient:
 
     def _to_tool(self, definition: Any) -> Tool:
         name = _field(definition, "name")
-        description = _field(definition, "description", default="")
-        schema = _field(definition, "inputSchema", default={})
+        description = _field(definition, "description")
+        if description is None:
+            description = ""
+        schema_key = "input_schema" if hasattr(definition, "input_schema") else "inputSchema"
+        schema = _field(definition, schema_key, default={})
         if not isinstance(name, str) or not name:
             raise ConfigError("MCP returned a tool without a valid name")
         if not isinstance(description, str) or not isinstance(schema, Mapping):
@@ -413,7 +420,8 @@ def _platform_connection(
         name.lower().startswith("x-agentcore-accessor-") for name in config.spec.gateway_headers
     ):
         raise ConfigError("MCP accessor headers must come from the request context")
-    captured_headers = merge_mcp_headers(config.spec.gateway_headers, headers)
+    modern = descriptor.backend_mcp_protocol == "modern"
+    captured_headers = merge_mcp_headers(config.spec.gateway_headers, headers, modern=modern)
     custom_headers = dict(headers or {})
 
     async def resolve_headers() -> Mapping[str, str]:
@@ -422,13 +430,14 @@ def _platform_connection(
         credential_headers = credential_headers_provider()
         if inspect.isawaitable(credential_headers):
             credential_headers = await credential_headers
-        bound = merge_mcp_headers(config.spec.gateway_headers, credential_headers)
+        bound = merge_mcp_headers(config.spec.gateway_headers, credential_headers, modern=modern)
         return merge_mcp_headers(bound, custom_headers)
 
     return MCPConnection(
         url=f"{gateway}/mcp-servers/{server_id}",
         transport="streamable-http",
         headers_provider=resolve_headers,
+        modern=modern,
     )
 
 
@@ -452,15 +461,23 @@ def _session_is_unusable(exc: BaseException) -> bool:
     ):
         return True
     try:
-        from mcp.shared.exceptions import McpError
-        from mcp.types import CONNECTION_CLOSED
+        import mcp
+        from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST
     except ImportError:
         return False
-    if not isinstance(exc, McpError):
+    if hasattr(mcp, "MCPError"):
+        import httpx2
+
+        if isinstance(exc, httpx2.TransportError):
+            return True
+        error_type = mcp.MCPError
+    else:
+        error_type = mcp.McpError  # type: ignore[attr-defined,unused-ignore]
+    if not isinstance(exc, error_type):
         return False
-    # Official Streamable HTTP transport maps HTTP 404 to this exact error.
+    # Session 404 is reported as +32600 on MCP 1.x and -32600 on 2.x.
     return exc.error.code == CONNECTION_CLOSED or (
-        exc.error.code == 32600 and exc.error.message == "Session terminated"
+        exc.error.code in (32600, INVALID_REQUEST) and exc.error.message == "Session terminated"
     )
 
 
@@ -474,7 +491,7 @@ class _OfficialMCPSession:
         while True:
             result = await self._session.list_tools(cursor=cursor)
             tools.extend(result.tools)
-            cursor = result.nextCursor
+            cursor = getattr(result, "next_cursor", None) or getattr(result, "nextCursor", None)
             if not cursor:
                 return tools
 
@@ -488,6 +505,8 @@ async def _owned_session(connection: MCPConnection) -> AsyncIterator[MCPSession]
     stop = asyncio.Event()
 
     async def run() -> None:
+        # Session setup and teardown must not inherit the first call's headers.
+        _call_headers.set(None)
         try:
             async with _official_session(connection) as session:
                 ready.set_result(session)
@@ -520,14 +539,70 @@ def _unwrap_single_exception_group(exc: BaseException) -> BaseException:
     return exc
 
 
-@asynccontextmanager
-async def _official_session(connection: MCPConnection) -> AsyncIterator[MCPSession]:
+def _official_session(connection: MCPConnection) -> AbstractAsyncContextManager[MCPSession]:
     try:
-        from mcp import ClientSession
+        import mcp
     except ImportError as exc:
         raise ImportError(
             "MCP support requires the 'mcp' extra: pip install alibabacloud-agentcore-sdk[mcp]"
         ) from exc
+
+    if hasattr(mcp, "Client"):
+        return _mcp_v2_session(connection)
+    if connection.modern:
+        raise ConfigError(
+            "This MCP server requires the Modern protocol. Upgrade with "
+            'pip install -U "mcp>=2.3,<3" or use a server supporting legacy MCP.'
+        )
+    return _mcp_v1_session(connection)
+
+
+@asynccontextmanager
+async def _mcp_v2_session(connection: MCPConnection) -> AsyncIterator[MCPSession]:
+    import httpx2
+    from mcp.client.client import Client
+    from mcp.client.sse import sse_client
+    from mcp.client.streamable_http import (  # type: ignore[attr-defined,unused-ignore]
+        streamable_http_client,
+    )
+
+    async def inject_headers(request: httpx2.Request) -> None:
+        # MCP 2.x propagates the sender's ContextVars to both HTTP and SSE writers.
+        extra = _call_headers.get() if request.method == "POST" else None
+        request.headers.update(merge_mcp_headers(await connection.resolve_headers(), extra))
+
+    def http_client_factory(
+        headers: dict[str, str] | None = None,
+        timeout: httpx2.Timeout | None = None,
+        auth: httpx2.Auth | None = None,
+    ) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
+            headers=headers,
+            timeout=timeout or httpx2.Timeout(30, read=300),
+            auth=auth,
+            event_hooks={"request": [inject_headers]},
+        )
+
+    async with AsyncExitStack() as stack:
+        if connection.transport == "streamable-http":
+            http = await stack.enter_async_context(http_client_factory())
+            # MCP 1.x types this parameter as httpx.AsyncClient, but 2.x uses httpx2.
+            transport = streamable_http_client(
+                connection.url,
+                http_client=http,  # type: ignore[arg-type,unused-ignore]
+            )
+        else:
+            transport = sse_client(
+                connection.url, httpx_client_factory=cast(Any, http_client_factory)
+            )
+        mode = _MODERN_VERSION if connection.modern else "legacy"
+        async with Client(transport, mode=mode, cache=None) as client:
+            yield _OfficialMCPSession(client)
+
+
+@asynccontextmanager
+async def _mcp_v1_session(connection: MCPConnection) -> AsyncIterator[MCPSession]:
+    from mcp import ClientSession
 
     # The official HTTP writer runs in another task; carry call headers by RPC ID
     # instead of reading its connection-creation ContextVar snapshot.
@@ -561,7 +636,7 @@ async def _official_session(connection: MCPConnection) -> AsyncIterator[MCPSessi
 
     async def inject_headers(request: httpx.Request) -> None:
         if (request.url.scheme, request.url.host, request.url.port) != (
-            endpoint.scheme, endpoint.host, endpoint.port
+            endpoint.scheme, endpoint.host, endpoint.port,
         ):
             # HTTPX strips cross-origin Authorization; WAT needs the same boundary.
             request.headers.pop("x-agentcore-accessor-wat", None)
@@ -588,7 +663,9 @@ async def _official_session(connection: MCPConnection) -> AsyncIterator[MCPSessi
         )
 
     if connection.transport == "streamable-http":
-        from mcp.client.streamable_http import streamablehttp_client
+        from mcp.client.streamable_http import (  # type: ignore[attr-defined,unused-ignore]
+            streamablehttp_client,
+        )
 
         async with streamablehttp_client(
             connection.url, httpx_client_factory=http_client_factory
@@ -600,7 +677,9 @@ async def _official_session(connection: MCPConnection) -> AsyncIterator[MCPSessi
     else:
         from mcp.client.sse import sse_client
 
-        async with sse_client(connection.url, httpx_client_factory=http_client_factory) as streams:
+        async with sse_client(
+            connection.url, httpx_client_factory=cast(Any, http_client_factory)
+        ) as streams:
             read_stream, write_stream = streams[0], streams[1]
             async with ClientSession(read_stream, cast(Any, HeaderStream(write_stream))) as session:
                 await session.initialize()

@@ -58,6 +58,8 @@ class MCPDescriptor:
     protocol: str
     type: str
     status: str
+    backend_mcp_protocol: str | None = None
+    origin_protocol_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,12 +200,20 @@ class AgentCoreControlPlane:
             "MCP server",
             not_found_error=MCPServerNotFoundError,
         )
+        protocol = _field(item, "backend_mcp_protocol")
+        if _field(item, "type") == "CODE_PACKAGE":
+            probe = _field(_field(item, "origin_probe"), "last_result")
+            actual = _field(_field(probe, "actual_configuration"), "backend_mcp_protocol")
+            if _field(probe, "status") == "SUCCESS" and actual in ("modern", "legacy"):
+                protocol = actual
         descriptor = MCPDescriptor(
             mcp_server_id=_required_field(item, "mcp_server_id"),
             name=_required_field(item, "name"),
             protocol=str(_field(item, "protocol") or ""),
             type=str(_field(item, "type") or ""),
             status=str(_field(item, "status") or ""),
+            backend_mcp_protocol=protocol,
+            origin_protocol_version=_field(item, "origin_protocol_version"),
         )
         logger.info(
             "agentcore.control_plane.mcp.resolve.succeeded workspace_id=%s name=%s "

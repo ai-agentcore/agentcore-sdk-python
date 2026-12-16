@@ -378,17 +378,27 @@ async def test_mcp_transport_failure_reconnects_before_next_call(
     assert second.calls == 1
 
 
+def _mcp_error(code: int, message: str) -> Exception:
+    import mcp
+    from mcp.types import ErrorData
+
+    if hasattr(mcp, "Client"):
+        return mcp.MCPError(code, message)
+    return mcp.McpError(ErrorData(code=code, message=message))
+
+
 @pytest.mark.asyncio
 async def test_mcp_connection_closed_error_reconnects_before_next_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mcp.shared.exceptions import McpError
-    from mcp.types import CONNECTION_CLOSED, ErrorData
+    from mcp.types import CONNECTION_CLOSED
+
+    error = _mcp_error(CONNECTION_CLOSED, "Connection closed")
 
     class ClosedSession(FakeSession):
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
             self.calls += 1
-            raise McpError(ErrorData(code=CONNECTION_CLOSED, message="Connection closed"))
+            raise error
 
     sessions = iter((ClosedSession(), FakeSession()))
     opened: list[FakeSession] = []
@@ -402,7 +412,7 @@ async def test_mcp_connection_closed_error_reconnects_before_next_call(
     monkeypatch.setattr(mcp_client_module, "_official_session", factory)
     client = AsyncMCPClient.direct(url="https://direct.example.com/mcp")
 
-    with pytest.raises(McpError):
+    with pytest.raises(type(error)):
         await client.call_tool("write", {"value": 1})
     result = await client.call_tool("write", {"value": 2})
     await client.aclose()
@@ -415,14 +425,15 @@ async def test_mcp_connection_closed_error_reconnects_before_next_call(
 async def test_mcp_tool_error_keeps_the_current_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mcp.shared.exceptions import McpError
-    from mcp.types import INTERNAL_ERROR, ErrorData
+    from mcp.types import INTERNAL_ERROR
+
+    error = _mcp_error(INTERNAL_ERROR, "tool failed")
 
     class ToolErrorSession(FakeSession):
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
             self.calls += 1
             if self.calls == 1:
-                raise McpError(ErrorData(code=INTERNAL_ERROR, message="tool failed"))
+                raise error
             return {"name": name, "arguments": arguments}
 
     session = ToolErrorSession()
@@ -437,7 +448,7 @@ async def test_mcp_tool_error_keeps_the_current_session(
     monkeypatch.setattr(mcp_client_module, "_official_session", factory)
     client = AsyncMCPClient.direct(url="https://direct.example.com/mcp")
 
-    with pytest.raises(McpError):
+    with pytest.raises(type(error)):
         await client.call_tool("write", {"value": 1})
     result = await client.call_tool("write", {"value": 2})
     await client.aclose()

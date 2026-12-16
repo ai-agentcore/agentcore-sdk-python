@@ -1,5 +1,16 @@
 # Release notes
 
+## SDK 0.3.0
+
+- 托管 MCP 支持 Modern 协议，保留旧协议握手和 SSE 直连。控制面依赖升级至 `alibabacloud-agentcore20260804==3.11.0`。
+- `[mcp]` 兼容 `mcp>=1.21.2,<2` 和 `mcp>=2.3,<3`。CrewAI 等依赖 MCP 1.x 的框架可以继续使用旧协议服务。访问仅支持 Modern 的托管服务时，需要支持 MCP 2.x 的环境。
+- MCP 2.x 原生返回值使用 `result.is_error` 和 `result.structured_content`，协议异常类型为 `mcp.MCPError`。使用 MCP 1.x 时保留原有类型和字段。
+- 同时使用协作功能时，请通过 `pip install -U "alibabacloud-agentcore-sdk[collaboration]"` 升级两个包，按需加入其他扩展。
+
+## Collaboration 0.1.5
+
+- 支持基础 SDK 0.3.x，继续兼容 0.1.x 和 0.2.x。
+
 ## SDK 0.2.0 — 2026-12-15
 
 - 基础安装不再包含 LiteLLM。托管模型、MCP、Skill、Memory、凭证和服务端接口的用法不变。
