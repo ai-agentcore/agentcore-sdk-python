@@ -25,3 +25,4 @@ build/
 /docs/control-plane-development-contract.md
 /docs/implementation-status.md
 /docs/collaboration-local-test.md
+.idea
