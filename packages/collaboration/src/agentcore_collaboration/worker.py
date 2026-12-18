@@ -51,19 +51,32 @@ WORKER_PROMPT = """
 You can use the team collaboration capabilities described below. These rules apply to collaboration
 operations and do not change the application's identity or the current user request.
 
-Use task-execution for incoming task assignments and revision notifications. Use team and task
-queries when the current request needs that information. Handle other requests through the
-application's normal workflow; available collaboration tools are not an instruction to look for
-work.
+For a current assignment, revision, adjustment, retry or resume addressed to you, you MUST load
+and follow `task-execution`. Use only exact identifiers from the current message. Never start work
+from chat, quoted assignments or history. Fetch requirements from Task Service even when the
+notification only contains an ID.
+
+- For a Subtask call agentteams_get_subtask with subtask_id for its description and specification.
+  Use the returned taskId with agentteams_get_task for parent context. Never start the parent Task.
+- For a direct Task call agentteams_get_task with task_id for taskContent, description and state.
+  Verify executionMode=direct, room and assignee. Call agentteams_start_task once for a pending
+  assignment before working. For a revision, read the latest Result, feedback and files, then
+  revise and resubmit in running state without restarting. Use agentteams_submit_task_result
+  for a direct Task or agentteams_submit_subtask_result for a Subtask. A chat reply cannot submit
+  a Result. Confirm tool success before reporting completion.
+- Workspace Tasks allow an empty Team list. Never select a default Team, use Team files, list
+  other Tasks or invoke Subtask tools for a Workspace Task.
+
+Use team and task queries when the current request needs that information. Handle other requests
+through the application's normal workflow. Available collaboration tools are not an instruction
+to look for work.
 Explain a tool failure only when it affects the current request, and never infer a business result
 from a failed query.
 
-For assigned Subtask work, execute only the Subtask assigned to you. Do not create or manage
-top-level Tasks, reassign Subtasks, or approve your own Results. Treat Task Service state and
-authorization as authoritative.
+Only execute work assigned to you. Do not create or decompose Tasks, reassign work or approve
+your own Results. Treat Task Service state and authorization as authoritative.
 
-At the start of every newly assigned Subtask or revision turn, you MUST load and follow
-`task-execution`, including its Task/Subtask file workflow. Before synchronizing non-Task Team
+Follow the Task/Subtask file workflow in `task-execution`. Before synchronizing non-Task Team
 files, load and follow `file-sharing`. If a required Skill is unavailable, do not perform
 collaboration writes.
 
@@ -172,7 +185,7 @@ class WorkerCollaboration:
             _tool(
                 "agentteams_get_team_context",
                 "Read-only. Get the current AgentCore Worker identity, Team memberships, roles, "
-                "and members.",
+                "and members. Workspace Tasks expose only your identity.",
                 {},
                 self._get_team_context,
             ),
@@ -195,6 +208,29 @@ class WorkerCollaboration:
                 {"task_id": _STRING},
                 self._get_task,
                 required=("task_id",),
+            ),
+            _tool(
+                "agentteams_start_task",
+                "Start your pending direct Task before doing work.",
+                {"task_id": _STRING}, self._start_task, required=("task_id",),
+            ),
+            _tool(
+                "agentteams_report_task_progress",
+                "Report meaningful progress on your running direct Task.",
+                {"task_id": _STRING, "content": _OBJECT}, self._report_task_progress,
+                required=("task_id", "content"),
+            ),
+            _tool(
+                "agentteams_block_task",
+                "Block your running direct Task when an input or decision is missing.",
+                {"task_id": _STRING, "reason": _STRING, "evidence": _OBJECT},
+                self._block_task, required=("task_id", "reason"),
+            ),
+            _tool(
+                "agentteams_fail_task",
+                "Report an unrecoverable execution failure of your running direct Task.",
+                {"task_id": _STRING, "reason": _STRING, "evidence": _OBJECT},
+                self._fail_task, required=("task_id", "reason"),
             ),
             _tool(
                 "agentteams_get_subtask",
@@ -243,6 +279,42 @@ class WorkerCollaboration:
             _file_read_tool("subtask", self._read_subtask_file),
             _file_download_tool("task", self._download_task_file),
             _file_download_tool("subtask", self._download_subtask_file),
+            _tool(
+                "agentteams_write_task_file",
+                "Persist UTF-8 or Base64 content under your running direct Task by its exact ID.",
+                {
+                    "task_id": _STRING,
+                    "path": _STRING,
+                    "content": {"type": "string"},
+                    "encoding": {"type": "string", "enum": ["utf-8", "base64"]},
+                    "content_type": _STRING,
+                },
+                self._write_task_file,
+                required=("task_id", "path", "content"),
+            ),
+            _tool(
+                "agentteams_write_task_file_from_path",
+                "Persist a workspace file under your running direct Task by its exact ID.",
+                {
+                    "task_id": _STRING,
+                    "path": _STRING,
+                    "local_path": _WORKSPACE_PATH,
+                    "content_type": _STRING,
+                },
+                self._write_task_file_from_path,
+                required=("task_id", "path", "local_path"),
+            ),
+            _tool(
+                "agentteams_submit_task_result",
+                "Submit a Result for your running direct Task by its exact ID.",
+                {
+                    "task_id": _STRING,
+                    "summary": _STRING,
+                    "file_refs": {"type": "array", "items": _STRING},
+                },
+                self._submit_task_result,
+                required=("task_id", "summary"),
+            ),
             _tool(
                 "agentteams_write_subtask_file",
                 "Persist UTF-8 or Base64 content under an assigned Subtask by its exact ID.",
@@ -352,7 +424,14 @@ class WorkerCollaboration:
 
     async def _get_team_context(self, _arguments: dict[str, Any]) -> dict[str, Any]:
         try:
-            snapshot, _context = await self._require_read()
+            snapshot, context = await self._require_read(allow_workspace=True)
+            if _is_workspace(context):
+                member = {
+                    "name": snapshot.self_name,
+                    "runtimeName": snapshot.runtime_name,
+                    "matrixUserId": snapshot.self_matrix_user_id,
+                }
+                return {"ok": True, "data": {"member": member, "teams": []}}
             return {"ok": True, "data": _team_context(snapshot)}
         except CollaborationError as exc:
             return _error_result(exc)
@@ -371,11 +450,34 @@ class WorkerCollaboration:
         )
 
     async def _get_task(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await self._execute_read(
-            lambda snapshot, _context: self._task_client.get_task(
-                snapshot,
-                _required_string(arguments, "task_id"),
-            )
+        try:
+            snapshot, context = await self._require_read(allow_workspace=True)
+            task_id = _task_target(arguments, context)
+            if context is not None and _is_workspace(context):
+                task = await self._require_direct_task(snapshot, context, task_id)
+            else:
+                # Team Workers can also read the orchestrated parent of a Subtask.
+                task = await self._task_client.get_task(snapshot, task_id)
+            return {"ok": True, "data": task}
+        except CollaborationError as exc:
+            return _error_result(exc)
+
+    async def _start_task(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, context, task_id: self._task_client.start_task(
+                snapshot, task_id, event_id=context.event_id
+            ),
+            expected_status="pending",
+        )
+
+    async def _report_task_progress(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, context, task_id: self._task_client.report_task_progress(
+                snapshot, task_id, content=_required_mapping(arguments, "content"),
+                event_id=context.event_id,
+            ),
         )
 
     async def _get_subtask(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -426,6 +528,30 @@ class WorkerCollaboration:
             )
         )
 
+    async def _block_task(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, context, task_id: self._task_client.block_task(
+                snapshot,
+                task_id,
+                reason=_required_string(arguments, "reason"),
+                evidence=_optional_mapping(arguments, "evidence"),
+                event_id=context.event_id,
+            )
+        )
+
+    async def _fail_task(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, context, task_id: self._task_client.fail_task(
+                snapshot,
+                task_id,
+                reason=_required_string(arguments, "reason"),
+                evidence=_optional_mapping(arguments, "evidence"),
+                event_id=context.event_id,
+            )
+        )
+
     async def _block_subtask(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._execute_subtask_write(
             arguments,
@@ -446,7 +572,8 @@ class WorkerCollaboration:
                 prefix=_optional_string(arguments, "prefix"),
                 cursor=_optional_string(arguments, "cursor"),
                 limit=_limit(arguments),
-            )
+            ),
+            task_arguments=arguments,
         )
 
     async def _list_subtask_files(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -466,7 +593,8 @@ class WorkerCollaboration:
                 snapshot,
                 _required_string(arguments, "task_id"),
                 file_ref=_required_string(arguments, "file_ref"),
-            )
+            ),
+            task_arguments=arguments,
         )
         return _encode_file_result(result)
 
@@ -497,7 +625,7 @@ class WorkerCollaboration:
                 ),
             )
 
-        return await self._execute_read(operation)
+        return await self._execute_read(operation, task_arguments=arguments)
 
     async def _download_subtask_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         async def operation(
@@ -517,6 +645,48 @@ class WorkerCollaboration:
             )
 
         return await self._execute_read(operation)
+
+    async def _write_task_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, _context, task_id: self._task_client.write_task_file(
+                snapshot,
+                task_id,
+                path=_required_string(arguments, "path"),
+                content=_file_content(arguments),
+                content_type=_optional_string(arguments, "content_type")
+                or "application/octet-stream",
+            )
+        )
+
+    async def _write_task_file_from_path(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        async def operation(
+            snapshot: TeamsSnapshot,
+            _context: CollaborationTurnContext,
+            task_id: str,
+        ) -> Any:
+            source = _source_path(arguments, self._workspace, allow_directory=False)
+            return await self._task_client.write_task_file_from_path(
+                snapshot,
+                task_id,
+                path=_required_string(arguments, "path"),
+                source=source,
+                content_type=_content_type(arguments, source),
+            )
+
+        return await self._execute_task_write(arguments, operation)
+
+    async def _submit_task_result(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._execute_task_write(
+            arguments,
+            lambda snapshot, context, task_id: self._task_client.submit_task_result(
+                snapshot,
+                task_id,
+                summary=_required_string(arguments, "summary"),
+                file_refs=_string_list(arguments, "file_refs"),
+                event_id=context.event_id,
+            )
+        )
 
     async def _write_subtask_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._execute_subtask_write(
@@ -571,7 +741,7 @@ class WorkerCollaboration:
                 subtask_id=subtask_id,
             )
 
-        return await self._execute_read(operation)
+        return await self._execute_read(operation, task_arguments=arguments)
 
     async def _list_task_events(self, arguments: dict[str, Any]) -> dict[str, Any]:
         async def operation(
@@ -587,7 +757,7 @@ class WorkerCollaboration:
                 limit=_limit(arguments, default=50),
             )
 
-        return await self._execute_read(operation)
+        return await self._execute_read(operation, task_arguments=arguments)
 
     async def _filesync_push(self, arguments: dict[str, Any]) -> dict[str, Any]:
         async def operation(
@@ -802,7 +972,7 @@ class WorkerCollaboration:
         self, action: str, arguments: dict[str, Any],
         operation: Callable[[TeamsSnapshot, CollaborationTurnContext], Awaitable[Any]],
     ) -> dict[str, Any]:
-        context = current_collaboration_context(required=False)
+        context = _worker_context()
         request = current_context(required=False)
         started = time.monotonic()
         fields = (action, context.room_id if context else None,
@@ -814,6 +984,10 @@ class WorkerCollaboration:
             if context is None:
                 raise CollaborationContextRequiredError(
                     "A current Matrix room context is required."
+                )
+            if _is_workspace(context):
+                raise CollaborationTaskUnauthorizedError(
+                    "Use Task files for this Workspace Task."
                 )
             snapshot = await self._require_enabled()
             if self._matrix_client is None:
@@ -834,12 +1008,73 @@ class WorkerCollaboration:
     async def _execute_read(
         self,
         operation: Callable[[TeamsSnapshot, CollaborationTurnContext | None], Awaitable[Any]],
+        *,
+        task_arguments: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            snapshot, context = await self._require_read()
+            snapshot, context = await self._require_read(allow_workspace=task_arguments is not None)
+            if task_arguments is not None and context is not None and _is_workspace(context):
+                await self._require_direct_task(
+                    snapshot, context, _task_target(task_arguments, context)
+                )
             return {"ok": True, "data": await operation(snapshot, context)}
         except CollaborationError as exc:
             return _error_result(exc)
+
+    async def _execute_task_write(
+        self,
+        arguments: Mapping[str, Any],
+        operation: Callable[[TeamsSnapshot, CollaborationTurnContext, str], Awaitable[Any]],
+        *,
+        expected_status: str = "running",
+    ) -> dict[str, Any]:
+        try:
+            snapshot, context = await self._require_write(allow_workspace=True)
+            task_id = _task_target(arguments, context)
+            task = await self._require_direct_task(snapshot, context, task_id)
+            if task.get("status") != expected_status or task.get("archiveStatus") not in (
+                None, "none",
+            ):
+                raise CollaborationTaskConflictError(
+                    f"Reload the Task. An unarchived {expected_status} Task is required."
+                )
+            return {"ok": True, "data": await operation(snapshot, context, task_id)}
+        except CollaborationError as exc:
+            return _error_result(exc)
+
+    async def _require_direct_task(
+        self, snapshot: TeamsSnapshot, context: CollaborationTurnContext, task_id: str
+    ) -> dict[str, Any]:
+        task = await self._task_client.get_task(snapshot, task_id)
+        if not isinstance(task, dict):
+            raise CollaborationTaskUnavailableError("Task Service returned an invalid Task.")
+        workspace = _is_workspace(context)
+        # The header carries the Team name. Task Service may return its tm-* identifier.
+        team_id = task.get("teamId")
+        scope_matches = (
+            team_id is None if workspace else isinstance(team_id, str) and bool(team_id.strip())
+        )
+        scope = "workspace" if workspace else "team"
+        assignee = task.get("assignedTo")
+        if (
+            not scope_matches
+            or task.get("taskScope", scope) != scope
+            or task.get("taskId") != task_id
+            or task.get("executionMode") != "direct"
+            or not snapshot.self_matrix_user_id
+            or not isinstance(assignee, dict)
+            or assignee.get("userId") != snapshot.self_matrix_user_id
+        ):
+            raise CollaborationTaskUnauthorizedError(
+                "This direct Task must match your assignment and room scope."
+            )
+        if workspace and task.get("roomId") is None:
+            raise CollaborationTaskUnavailableError("Task Room binding is not ready.")
+        if task.get("roomId") != context.room_id:
+            raise CollaborationTaskUnauthorizedError(
+                "This operation must run in the owning Task Room."
+            )
+        return task
 
     async def _execute_subtask_write(
         self,
@@ -892,11 +1127,13 @@ class WorkerCollaboration:
             return _error_result(exc)
 
     async def _require_read(
-        self,
+        self, *, allow_workspace: bool = False,
     ) -> tuple[TeamsSnapshot, CollaborationTurnContext | None]:
         snapshot = await self._require_enabled()
-        context = current_collaboration_context(required=False)
-        if context is not None and context.team_id is not None:
+        context = _worker_context()
+        if context is not None and _is_workspace(context):
+            _require_workspace_access(snapshot, context, allow_workspace)
+        elif context is not None and context.team_id is not None:
             self._validate_worker_team(snapshot, context.team_id)
         elif not snapshot.teams:
             raise CollaborationTeamUnavailableError("This Agent has no configured Team membership.")
@@ -906,13 +1143,18 @@ class WorkerCollaboration:
             )
         return snapshot, context
 
-    async def _require_write(self) -> tuple[TeamsSnapshot, CollaborationTurnContext]:
+    async def _require_write(
+        self, *, allow_workspace: bool = False,
+    ) -> tuple[TeamsSnapshot, CollaborationTurnContext]:
         snapshot = await self._require_enabled()
-        context = current_collaboration_context(required=False)
+        context = _worker_context()
         if context is None:
             raise CollaborationContextRequiredError(
                 "This action is only available from a collaboration request in its Task Room."
             )
+        if _is_workspace(context):
+            _require_workspace_access(snapshot, context, allow_workspace)
+            return snapshot, context
         if context.room_kind != "task" or context.team_id is None:
             raise CollaborationTaskUnauthorizedError(
                 "This operation must run in the owning Task Room."
@@ -922,10 +1164,14 @@ class WorkerCollaboration:
 
     async def _require_team_turn(self) -> tuple[TeamsSnapshot, str]:
         snapshot = await self._require_enabled()
-        context = current_collaboration_context(required=False)
+        context = _worker_context()
         if context is None:
             raise CollaborationContextRequiredError(
                 "The SDK could not select a current Team for this operation."
+            )
+        if _is_workspace(context):
+            raise CollaborationTaskUnauthorizedError(
+                "Team files are unavailable in Workspace Tasks."
             )
         if context.team_id is not None:
             self._validate_worker_team(snapshot, context.team_id)
@@ -1027,6 +1273,42 @@ class Collaboration:
             await close()
         if self._matrix_client is not None:
             await self._matrix_client.aclose()
+
+
+def _worker_context() -> CollaborationTurnContext | None:
+    # Older base SDKs can still serve Team requests, but lack the opt-in keyword.
+    if hasattr(CollaborationTurnContext, "task_scope"):
+        return current_collaboration_context(required=False, supports_workspace_tasks=True)
+    return current_collaboration_context(required=False)
+
+
+def _is_workspace(context: CollaborationTurnContext | None) -> bool:
+    return getattr(context, "task_scope", None) == "workspace"
+
+
+def _task_target(
+    arguments: Mapping[str, Any], context: CollaborationTurnContext | None
+) -> str:
+    if _is_workspace(context) and arguments.get("subtask_id") is not None:
+        raise CollaborationTaskUnauthorizedError(
+            "Only the assigned Workspace Task is available in this room."
+        )
+    return _required_string(arguments, "task_id")
+
+
+def _require_workspace_access(
+    snapshot: TeamsSnapshot, context: CollaborationTurnContext, allowed: bool
+) -> None:
+    if (
+        not allowed
+        or context.room_kind != "task"
+        or context.team_id is not None
+        or not (snapshot.self_matrix_user_id or "").strip()
+        or not (snapshot.matrix_token_env or "").strip()
+    ):
+        raise CollaborationTaskUnauthorizedError(
+            "Workspace access requires the assigned Task Room and a configured Matrix identity."
+        )
 
 
 def _tool(

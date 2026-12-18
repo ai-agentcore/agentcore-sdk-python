@@ -79,6 +79,86 @@ class TaskServiceClient:
             },
         )
 
+    async def start_task(self, snapshot: TeamsSnapshot, task_id: str, *, event_id: str) -> Any:
+        return await self._post_task(snapshot, task_id, "start", event_id, {})
+
+    async def report_task_progress(
+        self, snapshot: TeamsSnapshot, task_id: str, *, content: Mapping[str, Any], event_id: str
+    ) -> Any:
+        return await self._post_task(
+            snapshot, task_id, "events", event_id, {"type": "task_progressed", "content": content}
+        )
+
+    async def block_task(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        *,
+        reason: str,
+        event_id: str,
+        evidence: Mapping[str, Any] | None = None,
+    ) -> Any:
+        return await self._task_problem(snapshot, task_id, "block", reason, event_id, evidence)
+
+    async def fail_task(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        *,
+        reason: str,
+        event_id: str,
+        evidence: Mapping[str, Any] | None = None,
+    ) -> Any:
+        return await self._task_problem(snapshot, task_id, "fail", reason, event_id, evidence)
+
+    async def _task_problem(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        action: str,
+        reason: str,
+        event_id: str,
+        evidence: Mapping[str, Any] | None,
+    ) -> Any:
+        content: dict[str, Any] = {"reason": reason}
+        if evidence is not None:
+            content["evidence"] = evidence
+        return await self._post_task(snapshot, task_id, action, event_id, {"content": content})
+
+    async def submit_task_result(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        *,
+        summary: str,
+        file_refs: Sequence[str] = (),
+        event_id: str,
+    ) -> Any:
+        return await self._post_task(
+            snapshot,
+            task_id,
+            "results",
+            event_id,
+            {"summary": summary, "fileRefs": list(file_refs)},
+        )
+
+    async def _post_task(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        action: str,
+        event_id: str,
+        fields: Mapping[str, Any],
+    ) -> Any:
+        body = {**fields, "relatedRoomMessageId": event_id}
+        return await self._request(
+            snapshot,
+            "POST",
+            f"/v1/tasks/{_id(task_id)}/{action}",
+            json_body=body,
+            idempotency_key=_idempotency_key(f"task-{action}", task_id, event_id, body),
+        )
+
     async def get_subtask(self, snapshot: TeamsSnapshot, subtask_id: str) -> Any:
         return await self._request(
             snapshot,
@@ -230,6 +310,40 @@ class TaskServiceClient:
             "sub-tasks",
             subtask_id,
             file_ref=file_ref,
+        )
+
+    async def write_task_file(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        *,
+        path: str,
+        content: bytes,
+        content_type: str,
+    ) -> Any:
+        return await self._request(
+            snapshot,
+            "PUT",
+            f"/v1/tasks/{_id(task_id)}/files",
+            params={"path": path},
+            files={"file": (_path_name(path), content, content_type)},
+        )
+
+    async def write_task_file_from_path(
+        self,
+        snapshot: TeamsSnapshot,
+        task_id: str,
+        *,
+        path: str,
+        source: Path,
+        content_type: str,
+    ) -> Any:
+        return await self._write_file_from_path(
+            snapshot,
+            f"/v1/tasks/{_id(task_id)}/files",
+            path=path,
+            source=source,
+            content_type=content_type,
         )
 
     async def write_subtask_file(

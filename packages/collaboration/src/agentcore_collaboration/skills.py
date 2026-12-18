@@ -8,7 +8,7 @@ _ROOT = Path(__file__).with_name("worker_skills")
 _SKILLS = (
     (
         "task-execution",
-        "Execute an assigned collaboration Subtask through its Task Service lifecycle.",
+        "Execute direct Team or Workspace Tasks and Subtasks, including revisions and recovery.",
     ),
     (
         "file-sharing",
@@ -30,7 +30,7 @@ def worker_skills() -> list[Skill]:
             Skill(
                 name=name,
                 description=description,
-                version="1",
+                version="2" if name == "task-execution" else "1",
                 instruction=instruction_path.read_text(encoding="utf-8"),
                 root=root,
                 files=("SKILL.md",),

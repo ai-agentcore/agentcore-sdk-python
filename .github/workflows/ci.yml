@@ -110,6 +110,18 @@ jobs:
       - name: Base resources, model HTTP and collaboration
         run: |
           /tmp/sdk-install/bin/python -m pytest tests/unit tests/integration -q --tb=short
+      - name: Check both mixed-version collaboration installations
+        if: matrix.python == '3.12' && matrix.openai == '>=2,<3'
+        run: |
+          for pair in collaboration:0.1.5 sdk:0.3.0; do
+            package=${pair%:*}
+            /tmp/sdk-install/bin/pip install --no-deps --target "/tmp/old-$package" \
+              "alibabacloud-agentcore-$package==${pair#*:}"
+          done
+          PYTHONPATH=/tmp/old-collaboration /tmp/sdk-install/bin/python -m pytest \
+            tests/packaging/check_collaboration_compat.py -k old_collaboration
+          PYTHONPATH=/tmp/old-sdk /tmp/sdk-install/bin/python -m pytest \
+            tests/packaging/check_collaboration_compat.py -k old_base
 
   direct-upgrade:
     name: Upgrade SDK and collaboration together
