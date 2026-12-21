@@ -1,5 +1,10 @@
 # Release notes
 
+## 未发布
+
+- 基础 SDK 支持显式 Workspace 任务范围，保留历史 Team 请求格式，防止旧协作包在无团队任务中使用默认团队。
+- 协作包支持 Team 和 Workspace 的 Direct 任务，新增启动、进度、阻塞、失败、任务文件写入和结果提交工具，补充评审修改及恢复流程。
+
 ## SDK 0.3.0
 
 - 托管 MCP 支持 Modern 协议，保留旧协议握手和 SSE 直连。控制面依赖升级至 `alibabacloud-agentcore20260804==3.11.0`。

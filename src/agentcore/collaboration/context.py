@@ -14,6 +14,7 @@ from typing import Literal, overload
 from agentcore.collaboration.errors import (
     CollaborationContextError,
     CollaborationContextRequiredError,
+    CollaborationTaskUnauthorizedError,
 )
 
 _HEADER = "x-agentcore-collaboration-context"
@@ -29,6 +30,21 @@ class CollaborationTurnContext:
     room_id: str
     event_id: str
     room_kind: str
+    task_scope: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.room_kind != "task":
+            if self.task_scope is not None:
+                raise CollaborationContextError("taskScope requires a Task Room")
+            return
+        # Legacy v1 Task Rooms are Team-scoped. Never infer Workspace from missing data.
+        if self.task_scope is None:
+            object.__setattr__(self, "task_scope", "team")
+        if self.task_scope == "team":
+            if not self.team_id or not self.team_id.strip():
+                raise CollaborationContextError("collaboration context requires teamId")
+        elif self.task_scope != "workspace" or self.team_id is not None:
+            raise CollaborationContextError("collaboration context taskScope conflicts with teamId")
 
     def __repr__(self) -> str:
         return "CollaborationTurnContext(<redacted>)"
@@ -42,20 +58,32 @@ _current_context: ContextVar[CollaborationTurnContext | None] = ContextVar(
 
 @overload
 def current_collaboration_context(
-    *, required: Literal[True] = True
+    *, required: Literal[True] = True, supports_workspace_tasks: bool = False
 ) -> CollaborationTurnContext: ...
 
 
 @overload
 def current_collaboration_context(
-    *, required: Literal[False]
+    *, required: Literal[False], supports_workspace_tasks: bool = False
 ) -> CollaborationTurnContext | None: ...
 
 
-def current_collaboration_context(*, required: bool = True) -> CollaborationTurnContext | None:
+def current_collaboration_context(
+    *, required: bool = True, supports_workspace_tasks: bool = False
+) -> CollaborationTurnContext | None:
+    """Only opt in when the reader isolates Workspace Tasks from configured Teams."""
     context = _current_context.get()
     if context is None and required:
         raise CollaborationContextRequiredError("No collaboration request context is active.")
+    # Legacy Workers can select a default Team even after an optional read.
+    if (
+        context is not None
+        and context.task_scope == "workspace"
+        and supports_workspace_tasks is not True
+    ):
+        raise CollaborationTaskUnauthorizedError(
+            "Workspace Tasks require a Workspace-aware reader. Upgrade the collaboration package."
+        )
     return context
 
 
@@ -100,14 +128,16 @@ def _parse_header(
     if room_kind not in {"dm", "group", "task"}:
         raise CollaborationContextError("collaboration context roomKind is invalid")
     team_id = _optional_field(payload, "teamId")
-    if room_kind == "task" and team_id is None:
-        raise CollaborationContextError("collaboration context requires teamId")
+    task_scope = payload.get("taskScope")
+    if "taskScope" in payload and task_scope not in ("team", "workspace"):
+        raise CollaborationContextError("collaboration context taskScope is invalid")
     return CollaborationTurnContext(
         session_id=session_id,
         team_id=team_id,
         room_id=_required_field(payload, "roomId"),
         event_id=_required_field(payload, "eventId"),
         room_kind=room_kind,
+        task_scope=task_scope,
     )
 
 

@@ -10,7 +10,10 @@ from agentcore.collaboration import (
     bind_collaboration_context,
     current_collaboration_context,
 )
-from agentcore.collaboration.errors import CollaborationContextError
+from agentcore.collaboration.errors import (
+    CollaborationContextError,
+    CollaborationTaskUnauthorizedError,
+)
 
 
 def _header(**overrides: object) -> str:
@@ -112,3 +115,46 @@ def test_collaboration_context_requires_integer_version() -> None:
             {"X-AgentCore-Collaboration-Context": _header(version=True)}
         ):
             pass
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"taskScope": None},
+        {"taskScope": "unknown"},
+        {"taskScope": []},
+        {"taskScope": "workspace"},
+        {"taskScope": "team", "teamId": None},
+        {"taskScope": "team", "roomKind": "group"},
+        {"taskScope": "workspace", "teamId": None, "roomKind": "dm"},
+    ],
+)
+def test_invalid_task_scope(fields: dict[str, object]) -> None:
+    with pytest.raises(CollaborationContextError), bind_collaboration_context(
+        {"X-AgentCore-Collaboration-Context": _header(**fields)}
+    ):
+        pytest.fail("invalid scope accepted")
+
+
+async def test_task_scope_is_explicit_and_isolated_from_legacy_readers() -> None:
+    async def check(scope: str, **fields: object) -> None:
+        with bind_collaboration_context(
+            {"X-AgentCore-Collaboration-Context": _header(**fields)}
+        ) as ctx:
+            await asyncio.sleep(0)
+            assert ctx is not None and ctx.task_scope == scope
+            assert current_collaboration_context(supports_workspace_tasks=True) is ctx
+            if scope == "workspace":
+                with pytest.raises(CollaborationTaskUnauthorizedError):
+                    current_collaboration_context()
+                with pytest.raises(CollaborationTaskUnauthorizedError):
+                    current_collaboration_context(required=False)
+            else:
+                assert current_collaboration_context() is ctx
+
+    await asyncio.gather(
+        check("team"),
+        check("team", taskScope="team"),
+        check("workspace", taskScope="workspace", teamId=None),
+    )
+    assert current_collaboration_context(required=False) is None

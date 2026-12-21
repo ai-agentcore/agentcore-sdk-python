@@ -26,7 +26,7 @@ pip install "alibabacloud-agentcore-sdk[langchain,server]"
 
 ## 使用
 
-先在 AgentCore 中为 Agent 配置团队和 Worker 角色，再将协作指令、工具及 Skill 加入 Agent：
+在 AgentCore 配置协作身份。团队任务需要加入对应团队并担任 Worker，Workspace Direct 任务允许没有团队。将协作指令、工具及 Skill 加入 Agent。
 
 ```python
 from agentcore import AsyncAgentCore
@@ -44,6 +44,29 @@ agent_tools = [*tools(worker.tools()), *skill_tools(worker.skills())]
 完整示例见 [LangChain 协作服务](../../examples/collaboration_agent.py)。其他框架可使用各自的工具适配器。
 
 建议通过 `AgentCoreServer` 接收协作任务；自建服务器需要在完整的 Agent 执行范围内使用 `worker.request_context(headers)`，并确保请求来自受信任的调用方。
+
+## Direct 任务与子任务
+
+当前源码同时支持 Team Direct、Workspace Direct 和原有子任务。Direct 功能尚未发布，联调时请从同一份源码安装基础 SDK 和协作包。在仓库根目录执行以下命令。
+
+```sh
+python -m pip install -e '.[server,langchain]' -e ./packages/collaboration
+```
+
+应用沿用上面的接入方式，向模型提供当前通知，确保注册全部 Worker 工具和加载 Skill 的工具。自行维护工具白名单或缓存 Prompt 的应用需要同步刷新。模型按 `task-execution` 指令调用工具，Task Service 负责最终鉴权和状态变更。应用无需解析卡片、代替模型启动任务或另起 Task 心跳线程。
+
+| 场景 | Worker 行为 |
+| --- | --- |
+| 顶层 Direct | 根据通知中的精确 ID 调用 `agentteams_get_task` 获取任务要求。确认分配后用 `agentteams_start_task` 启动 pending 任务。 |
+| 执行中 | 用 `agentteams_report_task_progress` 报告进展，缺少输入时调用 `agentteams_block_task`，遇到不可恢复错误时调用 `agentteams_fail_task`。 |
+| 交付与评审 | 用 `agentteams_write_task_file` 或 `agentteams_write_task_file_from_path` 上传交付物，再用 `agentteams_submit_task_result` 提交摘要和文件引用。收到修改通知后读取最新结果和评审事件，实际修改后在 running 状态重新提交。 |
+| 子任务 | 优先用 `agentteams_get_subtask` 获取任务说明，根据返回的父任务 ID 调用 `agentteams_get_task`。继续使用原有子任务工具。 |
+
+每次写入 Direct 任务前，Worker 都会重新核对任务 ID、房间、任务范围、完整 Matrix 用户 ID、执行模式、归档和运行状态。团队名称和服务端的团队 ID 可以不同。仅允许在所属任务房间操作，开始要求 `pending`，后续写入要求 `running`。
+
+- Team 任务沿用 `roomKind=task` 和 `teamId`，允许显式 `taskScope=team`。历史消息可省略范围。
+- Workspace 任务要求 `roomKind=task`、显式 `taskScope=workspace` 且无 `teamId`。允许 `spec.teams: []`，仍需配置自身 Matrix 身份与令牌。`agentteams_get_team_context` 只返回自身身份和空团队列表。只允许操作当前分配的任务、历史与任务文件，禁用团队列表查询、团队文件、房间附件和子任务工具。
+- 新基础 SDK 默认阻止旧协作包在 Workspace 任务中读取上下文，避免自动选择默认团队。新协作包搭配旧基础 SDK 时可继续处理原有 Team 请求。Workspace 需要同时升级两包，并由平台传递范围。自定义上下文读取方只有在实现同等隔离后才能传入 `supports_workspace_tasks=True`。
 
 ## 使用自己的 Server
 

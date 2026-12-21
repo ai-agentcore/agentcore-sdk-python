@@ -174,6 +174,13 @@ async def test_worker_exposes_supported_tools_and_writes_explicit_subtask_in_tas
     tools = {tool.name: tool for tool in worker.tools()}
 
     assert set(tools) == {
+        "agentteams_start_task",
+        "agentteams_report_task_progress",
+        "agentteams_block_task",
+        "agentteams_fail_task",
+        "agentteams_write_task_file",
+        "agentteams_write_task_file_from_path",
+        "agentteams_submit_task_result",
         "agentteams_download_room_file",
         "agentteams_send_room_file",
         "agentteams_get_team_context",
@@ -526,7 +533,8 @@ def test_worker_prompt_preserves_application_identity_and_subtask_workflow(
     assert "MUST load and follow `task-execution`" in normalized_prompt
     assert "Before synchronizing non-Task Team files" in normalized_prompt
     assert "load and follow `file-sharing`" in normalized_prompt
-    assert "every newly assigned Subtask or revision turn" in normalized_prompt
+    assert "assignment, revision, adjustment, retry or resume" in normalized_prompt
+    assert "agentteams_start_task" in normalized_prompt
     assert "reply with one short sentence" in normalized_prompt
     assert "agentteams_get_team_context" in normalized_prompt
     assert "not live Matrix room membership" in normalized_prompt
@@ -627,7 +635,14 @@ def test_task_execution_skill_is_state_aware_and_evidence_driven(
     ).worker().skills()[0].instruction
     normalized = " ".join(skill.split())
 
-    assert normalized.index("agentteams_get_subtask") < normalized.index("agentteams_get_task")
+    direct, subtask = normalized.split("## Subtask — reload and verify")
+    assert direct.index("agentteams_get_task") < direct.index("agentteams_start_task")
+    assert "taskContent" in direct and "task_revision_required" in direct
+    assert "event_type=review_rejected" in direct
+    assert "content.resultId" in direct and "content.version" in direct
+    assert "eventId" in direct and "cursor" in direct
+    assert "agentteams_submit_task_result" in direct
+    assert subtask.index("agentteams_get_subtask") < subtask.index("agentteams_get_task")
     assert "`assigned`: call `agentteams_ack_subtask` with the exact `subtask_id`" in normalized
     assert "Never infer an ID from a title or generate one" in normalized
     assert "`in_progress`: continue without acknowledging again" in normalized
@@ -763,7 +778,7 @@ def test_worker_framework_adapters_expose_the_same_static_toolset(
 
     adapted = getattr(worker, method)()
 
-    assert len(adapted) == 26
+    assert len(adapted) == len(worker.tools())
     assert {tool.name for tool in adapted} == {tool.name for tool in worker.tools()}
 
 
