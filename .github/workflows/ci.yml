@@ -125,22 +125,29 @@ jobs:
           python -m pip install build
           python -m build --wheel
           python -m build --wheel packages/collaboration
-      - name: Upgrade via SDK extras and let pip select the collaboration package
+      - name: Upgrade via SDK extras using the local collaboration wheel
         run: |
           python -m venv /tmp/sdk-upgrade
           source /tmp/sdk-upgrade/bin/activate
           python -m pip install "alibabacloud-agentcore-sdk==0.1.11" "alibabacloud-agentcore-collaboration==0.1.3"
-          python -m pip install --upgrade --find-links packages/collaboration/dist \
+          # Keep collaboration transitive, but exclude same-version wheels from PyPI.
+          printf '%s\n' packages/collaboration/dist/*.whl > "$RUNNER_TEMP/constraints.txt"
+          python -m pip install --upgrade --constraint "$RUNNER_TEMP/constraints.txt" \
             "$(echo dist/*.whl)[collaboration,litellm,mcp]"
           python -m pip check
           python - <<'PY'
+          import json
           import tomllib
-          from importlib.metadata import version
+          from importlib.metadata import distribution
           from pathlib import Path
 
           for directory in (".", "packages/collaboration"):
               project = tomllib.loads((Path(directory) / "pyproject.toml").read_text())["project"]
-              assert version(project["name"]) == project["version"]
+              installed = distribution(project["name"])
+              assert installed.version == project["version"]
+              wheel, = (Path(directory) / "dist").glob("*.whl")
+              source = json.loads(installed.read_text("direct_url.json") or "{}").get("url")
+              assert source == wheel.resolve().as_uri(), f"{installed.name} was not installed from {wheel}"
           PY
           python -m pip install "$(echo dist/*.whl)[dev,mcp,server,credentials]"
           python -m pip check
