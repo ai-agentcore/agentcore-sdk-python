@@ -14,7 +14,7 @@
 pip install "alibabacloud-agentcore-sdk[collaboration]"
 ```
 
-协作包 0.1.5 适用于基础 SDK `>=0.1.0,<0.4.0`。
+协作包 0.1.6 适用于基础 SDK `>=0.1.0,<0.4.0`。
 
 本页使用 LangChain，完整服务示例还需要 Server 支持。请额外安装：
 
@@ -47,10 +47,10 @@ agent_tools = [*tools(worker.tools()), *skill_tools(worker.skills())]
 
 ## Direct 任务与子任务
 
-当前源码同时支持 Team Direct、Workspace Direct 和原有子任务。Direct 功能尚未发布，联调时请从同一份源码安装基础 SDK 和协作包。在仓库根目录执行以下命令。
+使用 Team Direct 和 Workspace Direct 任务时，请同时升级基础 SDK 和协作包。原有子任务仍可使用。
 
 ```sh
-python -m pip install -e '.[server,langchain]' -e ./packages/collaboration
+python -m pip install -U "alibabacloud-agentcore-sdk[server,langchain]>=0.3.1" "alibabacloud-agentcore-collaboration>=0.1.6"
 ```
 
 应用沿用上面的接入方式，向模型提供当前通知，确保注册全部 Worker 工具和加载 Skill 的工具。自行维护工具白名单或缓存 Prompt 的应用需要同步刷新。模型按 `task-execution` 指令调用工具，Task Service 负责最终鉴权和状态变更。应用无需解析卡片、代替模型启动任务或另起 Task 心跳线程。
