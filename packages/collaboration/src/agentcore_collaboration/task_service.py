@@ -150,7 +150,8 @@ class TaskServiceClient:
         event_id: str,
         fields: Mapping[str, Any],
     ) -> Any:
-        body = {**fields, "relatedRoomMessageId": event_id}
+        # Task Service checks both the key and the request digest. Keep field order stable.
+        body = _ordered_json({**fields, "relatedRoomMessageId": event_id})
         return await self._request(
             snapshot,
             "POST",
@@ -791,6 +792,14 @@ def _download_url(reference: Any) -> str:
         raise CollaborationTaskUnavailableError(
             "Task Service returned an invalid download reference."
         )
+    return value
+
+
+def _ordered_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _ordered_json(value[key]) for key in sorted(value)}
+    if isinstance(value, (list, tuple)):
+        return [_ordered_json(item) for item in value]
     return value
 
 

@@ -120,6 +120,32 @@ async def test_direct_writes_reload_before_each_call(scope, service, invoke, tmp
     assert upload.url.params["path"] == "result/b" and b"binary" in upload.content
 
 
+@pytest.mark.parametrize("scope", ["legacy", "workspace"])
+async def test_progress_orders_nested_fields_but_preserves_array_order(scope, service, invoke):
+    call = invoke(no_team=scope == "workspace")
+    if scope == "legacy":
+        service.task["teamId"] = "tm-42"
+    counts = {"done": 2, "total": 3}
+    reversed_counts = {"total": 3, "done": 2}
+    with _context(scope):
+        for steps in (
+            [counts, "next"],
+            [reversed_counts, "next"],
+            [{"done": 3, "total": 3}, "next"],
+            ["next", counts],
+        ):
+            assert (await call("report_task_progress", **TASK, content={"steps": steps}))["ok"]
+
+    first, retry, changed, reordered = [r for r in service.requests if r.method == "POST"]
+    key = first.headers["idempotency-key"]
+    assert retry.headers["idempotency-key"] == key
+    assert retry.content == first.content
+    assert json.loads(first.content)["content"] == {"steps": [counts, "next"]}
+    assert changed.headers["idempotency-key"] != key
+    assert reordered.headers["idempotency-key"] != key
+    assert list(reversed_counts) == ["total", "done"]
+
+
 @pytest.mark.parametrize("action", ["block", "fail"])
 async def test_problem_is_idempotent_per_event(action, service, invoke):
     call = invoke()

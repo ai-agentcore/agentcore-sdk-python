@@ -638,6 +638,9 @@ def test_task_execution_skill_is_state_aware_and_evidence_driven(
     direct, subtask = normalized.split("## Subtask — reload and verify")
     assert direct.index("agentteams_get_task") < direct.index("agentteams_start_task")
     assert "taskContent" in direct and "task_revision_required" in direct
+    assert "event_type=review_rejected" in direct
+    assert "content.resultId" in direct and "content.version" in direct
+    assert "eventId" in direct and "cursor" in direct
     assert "agentteams_submit_task_result" in direct
     assert subtask.index("agentteams_get_subtask") < subtask.index("agentteams_get_task")
     assert "`assigned`: call `agentteams_ack_subtask` with the exact `subtask_id`" in normalized
