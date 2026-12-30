@@ -21,11 +21,14 @@ import anyio
 import yaml
 
 from agentcore._resource_defaults import ResourceDefaults
+from agentcore._skill_limits import MAX_SKILL_ARCHIVE_BYTES, MAX_SKILL_CONTENT_BYTES
 from agentcore.controlplane import SkillArtifact
 from agentcore.errors import ConfigError, ResourceNotConfiguredError
 
 _FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---(?:\s*\n|$)", re.DOTALL)
-_MAX_LOCAL_SKILL_BYTES = 10 * 1024 * 1024
+_CONTENT_LIMIT_ERROR = (
+    f"Skill content exceeds the {MAX_SKILL_CONTENT_BYTES // (1024 * 1024)} MiB size limit"
+)
 _DEFAULT_MANAGED_SKILL_WORKSPACE = Path(".skills") / ".agentcore-managed"
 _MATERIALIZE_LOCK = Lock()
 logger = logging.getLogger(__name__)
@@ -175,8 +178,12 @@ class AsyncSkills:
 def _prepare_artifact(skill_name: str, artifact: SkillArtifact) -> _PreparedSkill:
     _validate_directory_component(skill_name, "name")
     _validate_directory_component(artifact.version, "version")
-    if not artifact.archive or len(artifact.archive) > _MAX_LOCAL_SKILL_BYTES:
-        raise ConfigError("Skill package exceeds the 10 MiB size limit")
+    if not artifact.archive:
+        raise ConfigError("Skill package is empty")
+    if len(artifact.archive) > MAX_SKILL_ARCHIVE_BYTES:
+        raise ConfigError(
+            f"Skill package exceeds the {MAX_SKILL_ARCHIVE_BYTES // (1024 * 1024)} MiB size limit"
+        )
     archived_files: dict[str, bytes] = {}
     total = 0
     try:
@@ -187,12 +194,12 @@ def _prepare_artifact(skill_name: str, artifact: SkillArtifact) -> _PreparedSkil
                 path = _safe_resource_path(entry.filename)
                 if path.as_posix() in archived_files:
                     raise ConfigError("managed Skill package contains a duplicate path")
-                if entry.file_size > _MAX_LOCAL_SKILL_BYTES - total:
-                    raise ConfigError("Skill content exceeds the 10 MiB size limit")
+                if entry.file_size > MAX_SKILL_CONTENT_BYTES - total:
+                    raise ConfigError(_CONTENT_LIMIT_ERROR)
                 content = archive.read(entry)
                 total += len(content)
-                if total > _MAX_LOCAL_SKILL_BYTES:
-                    raise ConfigError("Skill content exceeds the 10 MiB size limit")
+                if total > MAX_SKILL_CONTENT_BYTES:
+                    raise ConfigError(_CONTENT_LIMIT_ERROR)
                 archived_files[path.as_posix()] = content
     except (zipfile.BadZipFile, RuntimeError) as exc:
         raise ConfigError("managed Skill package is not a valid ZIP archive") from exc
@@ -383,8 +390,8 @@ def _load_skill_directory(
         if not path.is_file() or path.name == ".agentcore-skill.json":
             continue
         total += path.stat().st_size
-        if total > _MAX_LOCAL_SKILL_BYTES:
-            raise ConfigError("Skill content exceeds the 10 MiB size limit")
+        if total > MAX_SKILL_CONTENT_BYTES:
+            raise ConfigError(_CONTENT_LIMIT_ERROR)
         files.append(path.relative_to(directory).as_posix())
     instruction = directory.joinpath("SKILL.md").read_text(encoding="utf-8")
     metadata = _frontmatter(instruction)

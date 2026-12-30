@@ -20,6 +20,7 @@ from darabonba.exceptions import RetryError, UnretryableException  # type: ignor
 from darabonba.runtime import RuntimeOptions  # type: ignore[import-untyped]
 
 from agentcore._logging import exception_diagnostics
+from agentcore._skill_limits import MAX_SKILL_ARCHIVE_BYTES
 from agentcore.auth.access_key import AccessKeyCredential
 from agentcore.auth.resource_sts import HIGH_CODE_SDK_PURPOSE, ResourceCredential
 from agentcore.errors import (
@@ -30,7 +31,6 @@ from agentcore.errors import (
     ResourceNotConfiguredError,
 )
 
-_MAX_SKILL_ARCHIVE_BYTES = 10 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -676,7 +676,7 @@ async def _read_skill_archive(
     url: str,
     *,
     resource: str = "Skill",
-    max_bytes: int = _MAX_SKILL_ARCHIVE_BYTES,
+    max_bytes: int = MAX_SKILL_ARCHIVE_BYTES,
 ) -> bytes:
     candidate = url
     while True:
@@ -743,7 +743,7 @@ async def _read_skill_archive_once(
     url: str,
     *,
     resource: str = "Skill",
-    max_bytes: int = _MAX_SKILL_ARCHIVE_BYTES,
+    max_bytes: int = MAX_SKILL_ARCHIVE_BYTES,
 ) -> bytes:
     parsed = urlsplit(url)
     logger.debug(

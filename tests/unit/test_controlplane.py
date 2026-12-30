@@ -357,6 +357,28 @@ async def test_control_plane_rejects_invalid_model_capabilities() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [0, 1])
+async def test_chunked_skill_download_limit(extra: int) -> None:
+    async def chunks():
+        for _ in range(30):
+            yield bytes(1024 * 1024)
+        if extra:
+            yield b"x"
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=chunks()))
+    async with httpx.AsyncClient(transport=transport) as http:
+        client = AgentCoreControlPlane(
+            workspace_id="ws-1", region_id="cn-hangzhou", resource_sts=FakeSTS(), _http_client=http
+        )
+        url = "https://oss.example.com/review.zip"
+        if extra:
+            with pytest.raises(ConfigError, match="30 MiB"):
+                await client._download_skill_archive(url)
+        else:
+            assert len(await client._download_skill_archive(url)) == 30 * 1024 * 1024
+
+
+@pytest.mark.asyncio
 async def test_control_plane_downloads_skill_archive_via_oss() -> None:
     archive = _skill_archive()
 
