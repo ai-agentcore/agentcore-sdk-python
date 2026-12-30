@@ -506,21 +506,40 @@ async def test_managed_skill_same_version_replaces_changed_content(
 
 
 @pytest.mark.asyncio
-async def test_managed_skill_rejects_oversize_artifact_before_publishing_workspace(
-    tmp_path: Path,
-) -> None:
-    registry = StaticRegistry("# Skill\n" + "x" * (10 * 1024 * 1024))
-    workspace = tmp_path / "workspace"
-    skills = AsyncSkills(
-        registry,
-        "workspace-a",
-        workspace_dir=workspace,
-    )
+async def test_skill_archive_size_limit(tmp_path: Path) -> None:
+    limit = 30 * 1024 * 1024
+    overhead = len(_skill_archive("x", {"data": b""}))
+    archive = _skill_archive("x", {"data": bytes(limit - overhead)})
+    skills = AsyncSkills(ArchiveRegistry(archive), "ws", workspace_dir=tmp_path)
+    skill = await skills.managed("review")
+    assert (skill.root / "data").stat().st_size == limit - overhead
 
-    with pytest.raises(ConfigError, match="10 MiB"):
-        await skills.managed("review", version="1.0.0")
+    oversized = AsyncSkills(ArchiveRegistry(archive + b"x"), "ws", workspace_dir=tmp_path)
+    with pytest.raises(ConfigError, match="30 MiB"):
+        await oversized.managed("review")
 
-    assert not workspace.exists() or list(workspace.iterdir()) == []
+
+@pytest.mark.asyncio
+async def test_skill_expanded_and_directory_limits(tmp_path: Path) -> None:
+    limit = 50 * 1024 * 1024
+    for extra in (0, 1):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("review/SKILL.md", "x")
+            archive.writestr("review/data", bytes(limit - 1 + extra))
+        workspace = tmp_path / str(extra)
+        skills = AsyncSkills(ArchiveRegistry(buffer.getvalue()), "ws", workspace_dir=workspace)
+        if extra:
+            with pytest.raises(ConfigError, match="50 MiB"):
+                await skills.managed("review")
+            assert not workspace.exists() or not list(workspace.iterdir())
+        else:
+            skill = await skills.managed("review")
+            assert (skill.root / "data").stat().st_size == limit - 1
+            await skills.local(skill.root)
+            (skill.root / "extra").write_bytes(b"x")
+            with pytest.raises(ConfigError, match="50 MiB"):
+                await skills.local(skill.root)
 
 
 def _skill(tmp_path: Path) -> Skill:
